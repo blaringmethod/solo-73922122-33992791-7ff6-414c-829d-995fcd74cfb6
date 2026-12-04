@@ -1,0 +1,20 @@
+{
+  "name": "sign-pip-proof",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "手语小窗校样页：Vite + TypeScript，按镜头保留区与调整预算求解四角/两档尺寸排法",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "happy-dom": "^15.11.7",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.5"
+  }
+}

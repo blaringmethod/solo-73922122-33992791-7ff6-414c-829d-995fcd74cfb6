@@ -1,0 +1,17 @@
+services:
+  sign-pip-proof:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sign-pip-proof:latest
+    container_name: sign-pip-proof
+    # 宿主机 8080 -> 容器 80；浏览器打开 http://localhost:8080
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
