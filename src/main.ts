@@ -9,16 +9,28 @@ import { PlayerController } from './player';
 import { PreserveOverlay } from './overlay';
 import { SidebarView } from './shotPanel';
 import { formatClock } from './format';
+import { ReviewShareSession, reviewBlockReason, type ReviewBlobs } from './reviewShare';
+import { REVIEW_PAGE_URL, REVIEW_WINDOW_NAME, type ReviewBus } from './reviewProtocol';
+
+export interface AppDeps {
+  /** 送审总线；默认 BroadcastChannel（测试注入回环假总线） */
+  reviewBus?: ReviewBus;
+  /** 打开/聚焦复核窗；默认 window.open（测试可注入假实现） */
+  openReviewWindow?: () => boolean;
+  /** 取当前两段 MP4 的 Blob；默认用打开时的 File / fetch 示例片 */
+  resolveBlobs?: () => Promise<ReviewBlobs | null>;
+}
 
 export interface AppHandle {
   store: ProofStore;
   player: PlayerController;
   overlay: PreserveOverlay;
   sidebar: SidebarView;
+  share: ReviewShareSession;
 }
 
 /** 挂载整个校样台；浏览器入口与 DOM 冒烟测试共用 */
-export function mountApp(app: HTMLElement): AppHandle {
+export function mountApp(app: HTMLElement, deps: AppDeps = {}): AppHandle {
   app.innerHTML = `
   <header class="topbar">
     <div class="brand">
@@ -36,6 +48,7 @@ export function mountApp(app: HTMLElement): AppHandle {
     </div>
     <div class="topbar-actions">
       <span id="topMediaName" class="top-media-name"></span>
+      <button id="sendReviewBtn" class="btn btn-accent" type="button" disabled>📮 送审到复核窗</button>
       <button id="openMp4Btn" class="btn btn-primary" type="button">📁 打开本地 MP4</button>
       <input id="mp4Input" type="file" accept="video/mp4,.mp4,video/mp4" hidden>
     </div>
@@ -139,6 +152,7 @@ const raiseBudgetBtn = document.getElementById('raiseBudgetBtn') as HTMLButtonEl
 const unlockEarliestBtn = document.getElementById('unlockEarliestBtn') as HTMLButtonElement;
 const dropOverlay = document.getElementById('dropOverlay') as HTMLElement;
 const toastEl = document.getElementById('toast') as HTMLElement;
+const sendReviewBtn = document.getElementById('sendReviewBtn') as HTMLButtonElement;
 
 // ---- 全局状态与控制器 ----
 const store = new ProofStore();
@@ -157,6 +171,50 @@ const player = new PlayerController(store, {
   signVideo: document.getElementById('signVideo') as HTMLVideoElement,
 });
 const overlay = new PreserveOverlay(document.getElementById('drawLayer') as HTMLCanvasElement, store);
+
+// ---- 送审会话与素材 Blob 跟踪 ----
+// 送审快照要带上「当时的两段 MP4」，因此跟踪打开文件时的 File/Blob；
+// 内置示例片没有 File，送审时按 URL 现取一次并缓存。
+const share = new ReviewShareSession({ bus: deps.reviewBus });
+let mainBlob: Blob | null = null;
+let signBlob: Blob | null = null;
+let reviewWin: Window | null = null;
+
+function defaultOpenReviewWindow(): boolean {
+  try {
+    if (reviewWin && !reviewWin.closed) {
+      reviewWin.focus();
+      return true;
+    }
+    reviewWin = window.open(REVIEW_PAGE_URL, REVIEW_WINDOW_NAME);
+    if (reviewWin) {
+      reviewWin.focus();
+      return true;
+    }
+  } catch {
+    /* 弹窗被拦截或环境不支持 */
+  }
+  return false;
+}
+const openReviewWindow = deps.openReviewWindow ?? defaultOpenReviewWindow;
+
+async function defaultResolveBlobs(): Promise<ReviewBlobs | null> {
+  const s = store.state;
+  if (!s.hasVideo || !s.signName) return null;
+  try {
+    if (!mainBlob) {
+      if (!s.videoUrl) return null;
+      const resp = await fetch(s.videoUrl);
+      if (!resp.ok) return null;
+      mainBlob = await resp.blob();
+    }
+    if (!signBlob) return null;
+    return { main: mainBlob, sign: signBlob };
+  } catch {
+    return null;
+  }
+}
+const resolveBlobs = deps.resolveBlobs ?? defaultResolveBlobs;
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 function toast(message: string): void {
@@ -181,11 +239,13 @@ const sidebar = new SidebarView(document.getElementById('sideCol') as HTMLElemen
   onLoadSample: () => void loadSample(),
   onPickSignFile: (file) => {
     const url = URL.createObjectURL(file);
+    signBlob = file;
     store.setSignVideo(file.name, url, true);
     player.loadSign(url);
     toast(`已载入手语画面：${file.name}`);
   },
   onClearSign: () => {
+    signBlob = null;
     store.clearSignVideo();
     player.clearSign();
   },
@@ -206,6 +266,8 @@ function bindVideoMetadata(name: string, url: string, revoke: boolean): void {
     stage.style.setProperty('--ar', `${w} / ${h}`);
     emptyState.hidden = true;
     store.loadMedia({ name, url, width: w, height: h, duration: Number.isFinite(d) ? d : 0, revokeUrl: revoke });
+    // 新原片会重置镜头与手语参考片（store.loadMedia 已清空 sign），同步本地 Blob 跟踪
+    signBlob = null;
     player.renderTicks();
   };
   video.addEventListener('loadedmetadata', onMeta);
@@ -227,6 +289,7 @@ async function openMp4File(file: File): Promise<void> {
     toast('请选择 .mp4 文件（当前文件不是 MP4）');
     return;
   }
+  mainBlob = file;
   const url = URL.createObjectURL(file);
   bindVideoMetadata(file.name, url, true);
   video.src = url;
@@ -236,6 +299,7 @@ async function openMp4File(file: File): Promise<void> {
 
 async function loadSample(): Promise<void> {
   const name = 'sample.mp4';
+  mainBlob = null; // 示例片没有 File，送审时按 URL 现取
   bindVideoMetadata('内置示例短片 sample.mp4', name, false);
   video.src = name;
   video.load();
@@ -314,6 +378,29 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+// ---- 送审到复核窗 ----
+sendReviewBtn.addEventListener('click', () => {
+  void (async () => {
+    const reason = reviewBlockReason(store.state);
+    if (reason) {
+      toast(reason);
+      return;
+    }
+    const blobs = await resolveBlobs();
+    if (!blobs) {
+      toast('读取本地视频数据失败，无法送审；请重新打开原片或手语参考片');
+      return;
+    }
+    const opened = openReviewWindow();
+    const sub = share.send(store.state, blobs);
+    toast(
+      opened
+        ? `已送审 v${sub.version}：复核窗收到后可独立播放复核`
+        : `已送审 v${sub.version}；复核窗未能自动弹出，请允许弹窗或手动打开 ${REVIEW_PAGE_URL}（会自动补发最近一版）`,
+    );
+  })();
+});
+
 // ---- 无解横幅动作 ----
 locateFailBtn.addEventListener('click', () => {
   const d = store.state.diagnosis;
@@ -338,6 +425,12 @@ unlockEarliestBtn.addEventListener('click', () => {
 function syncStatus(): void {
   const s = store.state;
   topMediaName.textContent = s.hasVideo ? s.videoName ?? '' : '';
+
+  // 送审按钮：原片、手语参考片、排法三者齐备才可用，标题说明缺哪一项
+  const blockReason = reviewBlockReason(s);
+  sendReviewBtn.disabled = blockReason !== null;
+  sendReviewBtn.title =
+    blockReason ?? '把当前原片 + 手语参考片 + 排法打成自包含快照，送到同一浏览器的独立复核窗';
 
   if (!s.hasVideo) {
     statusBanner.className = 'status-banner status-idle';
@@ -381,12 +474,13 @@ syncStatus();
 
 // 卸载清理（本页为单页，主要服务于测试性与未来热更新）
 window.addEventListener('beforeunload', () => {
+  share.destroy();
   sidebar.destroy();
   overlay.destroy();
   player.destroy();
 });
 
-  return { store, player, overlay, sidebar };
+  return { store, player, overlay, sidebar, share };
 }
 
 // 浏览器直接加载（Vite 入口）时自动挂载；Vitest 中由冒烟测试显式调用 mountApp

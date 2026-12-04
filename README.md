@@ -2,6 +2,8 @@
 
 给短片加手语小窗前的**位置校样页**：用 Vite + TypeScript 实现。打开本地 MP4，录入各镜头的切点与必须保留的矩形（字幕、人物等），按**原片像素**设定小窗宽高的**两档**尺寸；每个镜头在 **4 个角 × 2 档**中选一种，整段不得压住该镜头保留区；相邻镜头角或档不同记 **1 次调整**，全片次数不得超过设定上限。剪辑师可锁定已审镜头的角/档；改保留区或锁定后立即重排。无解时**保留全部锁定、撤下旧排法**，并指出**最早排不下去的镜头**；有解时绿色小窗随播放与拖动进度在原片上实时预览。
 
+**送审与复核**：原片、手语参考片和排法齐备后，剪辑师点顶栏「📮 送审到复核窗」，把**当时的两段 MP4 + 小窗排法**打成自包含快照，送到同一浏览器里的**独立复核窗**（`review.html`，经 BroadcastChannel 传 Blob）。复核员在复核窗自行播放、暂停、拖进度；剪辑窗之后**改排、换片或关闭**都不影响复核窗已接收的版本。再送一版时复核窗照常看片，想换版点「接收并切换」——**两路新版画面都读到首帧**才连同排法切到新版片头；任一路读不出会指出是哪一片，旧版按原来的播放/暂停状态继续；等换版期间又收到送审，前一份作废，以最新一份为准（仍要点接收）。
+
 所有视频文件只在本机浏览器内读取/解码，不上传任何服务器。
 
 ## 快速启动（Docker Compose，推荐交付方式）
@@ -22,7 +24,7 @@ docker compose up --build
 ```bash
 npm install
 npm run dev        # http://localhost:5173 （已绑定 0.0.0.0）
-npm test           # Vitest：25 个用例（含 120 组 DP/穷举对拍、锁定无解、happy-dom 整页冒烟）
+npm test           # Vitest：50 个用例（求解对拍、锁定无解、整页冒烟、送审/换版全链路）
 npm run typecheck  # tsc --noEmit
 npm run build      # 类型检查 + 生产构建到 dist/
 npm run preview    # 本地预览构建产物 http://localhost:4173
@@ -44,21 +46,34 @@ npm run preview    # 本地预览构建产物 http://localhost:4173
    - 预算型失败：「预算提高到 N 次」（N 为忽略预算时的最少调整次数）；
    - 锁定几何冲突：「解锁该镜头」；
    - 任意失败：「定位最早失败镜头」（跳转并暂停到该镜头入点、高亮其保留框）。
+8. **送审到复核窗**：原片 + 手语参考片 + 排法三者齐备后，顶栏「📮 送审到复核窗」变为可用（不可用时悬停可见缺哪一项）。点击后自动打开/聚焦复核窗并送出当前快照；每次点击版本号 +1。若浏览器拦截弹窗，手动打开 `review.html` 也会自动补发最近一版。
+9. **复核窗复核**（独立页面 `review.html`）：
+   - 第一版自动上屏；复核员用自带播放条播放/暂停/拖进度，手语参考片在小窗内跟随主片同步；
+   - 侧栏列出当前版本的送审时间、两段片名、排法摘要与逐镜头角/档清单；
+   - 再收到新版时顶部琥珀色横幅提示「收到新版 vN」，当前版本照常播放；点「接收并切换到 vN」后，**两路首帧都读到**才切到新版片头；
+   - 任一路读不出（或 20 秒超时）会在红色横幅指出是**原片**还是**手语参考片**，旧版按原来的播放/暂停状态继续；
+   - 等待换版期间又收到送审，前一份自动作废，横幅始终指向最新一份；
+   - 剪辑窗关闭后复核窗顶部出现提示，但已接收的版本仍可正常复核。
 
 侧栏「③ 算法自检」会在页面加载时运行 6 个确定性场景（含任务要求的**锁定后无解**），可点「重新运行」查看结果。
 
 ## 实现结构
 
 ```
-index.html               Vite 入口（zh-CN）
+index.html               剪辑窗入口（zh-CN）
+review.html              复核窗入口（独立页面，同一浏览器内复核）
 src/
-  main.ts                页面骨架、文件/拖放/示例/快捷键、横幅动作、mountApp() 组装
+  main.ts                剪辑窗骨架、文件/拖放/示例/快捷键、横幅动作、送审按钮与 Blob 跟踪、mountApp() 组装
+  reviewProtocol.ts      送审协议：快照类型、BroadcastChannel 总线抽象、回环测试总线
+  reviewShare.ts         剪辑窗送审：前置条件、自包含快照（深拷贝排法）、版本号、review-ready 补发
+  reviewSession.ts       复核窗版本状态机（纯逻辑）：首版自动切 / 待接收 / 作废 / 失败回退
+  reviewMain.ts          复核窗页面：首帧探测（隐藏 video + 超时）、换版提交、独立播放器与小窗同步
   solver.ts              纯函数求解器：几何避让 + 带预算 DP + 最早失败诊断（无 DOM 依赖）
   store.ts                应用状态仓库：镜头/保留区/锁定/排法；改动即 recompute；
                          无解时 plan=null（撤旧排法）而 locks 保留；shotAtTime()
   overlay.ts             Canvas 保留区编辑层：拖框/移动/四角缩放，源像素↔显示像素换算
-  player.ts              播放器、进度条刻度、时间码、PiP 百分比定位与可选手语视频同步
-  shotPanel.ts           右侧栏：规格/预算仪表/调整分界、镜头卡片、自检面板、说明
+  player.ts              剪辑窗播放器、进度条刻度、时间码、PiP 百分比定位与可选手语视频同步
+  shotPanel.ts           剪辑窗右侧栏：规格/预算仪表/调整分界、镜头卡片、自检面板、说明
   selftest.ts            6 个确定性自检场景（页面面板与 Vitest 共用）
   dom.ts format.ts style.css
 scripts/
@@ -68,10 +83,20 @@ tests/
   store.test.ts          状态语义：切分/删除/锁定捕获/锁定无解撤排/恢复
   selftest.test.ts       应用内自检场景必须全过
   ui-smoke.test.ts       happy-dom 整页挂载 + 真实按钮链路（锁定→无解→定位→解锁/提预算）
+  reviewSession.test.ts  复核窗状态机：首版自动切/挂起/作废/失败回退/去重
+  reviewShare.test.ts    送审前置条件、快照自包含（改排/换片不影响已送出）、版本递增、补发
+  review-ui.test.ts      复核窗 DOM：首版上屏、接收切换、失败指出哪片且旧版继续、前一份作废
+  review-e2e.test.ts     剪辑窗+复核窗同文档端到端：齐备送审→改排再送→接收换版→换片不影响
 Dockerfile               多阶段：node:22-alpine 跑测试与构建 → nginx:1.27-alpine 托管
 nginx.conf               SPA 回退、assets 长缓存、gzip、MP4 缓存
 docker-compose.yml       8080:80 + healthcheck
 ```
+
+### 送审/换版链路要点
+
+- **自包含快照**：`buildReviewSubmission()` 把排法深拷贝进快照，两段 MP4 以 Blob 经 BroadcastChannel 结构化克隆送出；复核窗收到后自建 object URL。剪辑窗之后改排、换片（含 revoke 旧 URL）或关闭，都不会动到复核窗已接收的版本。
+- **可靠送达**：复核窗加载完广播 `review-ready`，剪辑窗补发最近一版——先点送审、复核窗随后才加载完不会丢件；复核窗按快照 id 去重，补发不会重复上屏。
+- **换版协议**：第一版自动切换；之后每版先挂起为「待接收」（`ReviewSession.pending`），复核员点接收才进入 `switching`；隐藏 `<video>` 预读两路 `loadeddata`（20s 超时兜底），都读到才 `commitSwitch` 并把画面与排法一起切到新版片头（播放/暂停状态随旧版）；任一路失败 `failSwitch`，指出哪一片，旧版元素全程不被触碰。等待接收期间新送审到达直接替换 pending（前一份作废）。
 
 ### 算法要点
 
@@ -84,22 +109,27 @@ docker-compose.yml       8080:80 + healthcheck
 ## 实测记录（本仓库交付前）
 
 - `npm run typecheck`：通过（strict + noUnusedLocals/Parameters）。
-- `npm test`：**4 个测试文件 / 25 个用例全部通过，退出码 0**。其中：
+- `npm test`：**8 个测试文件 / 50 个用例全部通过，退出码 0**。其中：
   - `solver.test.ts` 11 个：几何坐标/共边/字幕带封角/尺寸越界/间隙、计数语义、预算 0 冲突最早镜头、锁定几何死路、约束满足，以及 **120 个确定性随机小实例与 8^n 暴力穷举在可行性与最早失败镜头上完全一致**；
   - `store.test.ts` 8 个：媒体初始化默认值、切分/删除合并、锁定捕获、**锁定冲突无解时 `plan=null`、diagnosis 指向镜头 3、两个 lock 保留、解锁即恢复**、改保留区触发 geometry；
-  - `selftest.test.ts`：页面自检 6 场景全过，关键输出：
-    - `[selfcheck] PASS 锁定后无解：保留锁定 / 撤下旧排法 / 指出最早镜头 / 解锁恢复 — 无锁定基线可排=true；锁定保留=true；旧排法已撤下=true；最早排不下去=镜头 3；解锁后恢复=true`
-    - `[selfcheck] PASS 预算诊断：冲突链最少 2 次调整，上限 1 时指出镜头 4 并给出量化结论`
-  - `ui-smoke.test.ts` 5 个（happy-dom 挂载真实 `main.ts`）：骨架与自检面板渲染、经「示例按钮 + loadedmetadata」链路载入后卡片/规格/横幅/PiP 百分比位置正确、卡片锁定按钮接线、冲突后红横幅/`data-earliest` 卡片/错误文案/PiP 撤下、「定位」跳转 8s 并暂停、卡片解锁恢复、横幅「提高预算」把上限改为 1 并恢复。
-- `npm run build`：通过；产物 `dist/index.html` + `assets/index-*.css (≈19.5KB)` + `assets/index-*.js (≈49KB，gzip ≈17.5KB)`。
-- `vite preview` 后 `curl` 核对：`/` 200、JS/CSS 资源 200 且 `content-type` 正确、标题正确。
-- `docker-compose.yml` 结构按 Compose 规范编写（build/ports/healthcheck/restart），`Dockerfile` 内的测试与构建命令与本地一致。
+  - `selftest.test.ts`：页面自检 6 场景全过（含「锁定后无解：保留锁定 / 撤下旧排法 / 指出最早镜头 / 解锁恢复」）；
+  - `ui-smoke.test.ts` 5 个（happy-dom 挂载真实 `main.ts`）：骨架与自检面板渲染、载入链路、卡片锁定接线、冲突后红横幅/`data-earliest` 卡片/PiP 撤下、「定位」跳转暂停、解锁恢复、横幅「提高预算」；
+  - `reviewSession.test.ts` 9 个：首版自动切换、再送挂起、接收才切、**等换版时又收到送审前一份作废**、失败旧版继续、切换期间新送审仍待接收、同 id 去重、空接收/切换中接收返回 null、提交/失败只认在切版本；
+  - `reviewShare.test.ts` 6 个：送审前置条件（缺原片/缺手语片/无解）、快照带当时排法与两段 Blob、**快照深拷贝（之后改规格/改保留区/锁定/切分/换片均不影响）**、版本号递增、review-ready 补发最近一版、条件不满足拒绝送审；
+  - `review-ui.test.ts` 7 个（happy-dom 挂载真实 `reviewMain.ts`，假总线 + 可控假探测器）：挂载广播 review-ready、**首版自动上屏**（版本信息/两路视频源/小窗排法/拖进度换镜头）、再送挂起且当前版本不动、**点接收且首帧探测通过才切到新版片头**、首版失败指出手语参考片且无可回退、**换版时原片读不出指出原片、旧版源与播放状态不变**、前一份作废后接收最新版、重复投递不重复探测；
+  - `review-e2e.test.ts` 3 个（同一文档挂载剪辑窗 + 复核窗，回环总线）：**齐备才放行送审（按钮禁用原因）→ 送审后复核窗自动上屏**、**改排后再送 → 复核窗挂起 → 点接收连同排法切到新版片头**、**剪辑窗换片/改排后复核窗已接收版本原样保留**。
+- `npm run build`：通过；产物 `dist/index.html` + `dist/review.html` + `assets/main-*.js (≈46KB)` + `assets/review-*.js (≈12KB)` + 共享 chunk 与 CSS（≈21KB）。
+- `vite preview` 后 `curl` 核对：`/` 与 `/review.html` 均 200 且标题正确、JS/CSS 资源 200 且 `content-type` 正确、`/sample.mp4` 200 且 `video/mp4`。
+- `docker-compose.yml` 结构按 Compose 规范编写（build/ports/healthcheck/restart），`Dockerfile` 内的测试与构建命令与本地一致（镜像构建会再跑一遍 50 个用例）。
 
 ## 已知限制与余项
 
 - 仓库自带 `public/sample.mp4`（12s、1280×720、H.264/yuv420p/30fps、约 5.5MB；三段各 4s，含 SHOT 1/2/3 标注、左/中/右黄色人物框与底部字幕带），已用 ffprobe 校验流信息、抽取 2/6/10 秒三帧肉眼确认、并经 dev/preview 服务器 `HEAD /sample.mp4` 返回 200 与正确 `video/mp4` 长度。可用 `scripts/generate-sample.sh` 重新生成（需要带 libx264 + drawtext/freetype 的 ffmpeg）。
-- **本沙箱没有 Docker daemon（也无 docker CLI / 无 root），因此未能在本机实际 `docker compose up --build`**；已用与镜像内相同的 Node 22 工具链完成依赖安装、`npm test`（25 用例）、`npm run build` 与静态服务 HTTP 核对，Dockerfile 内的测试/构建命令与本地一致。请在有 Docker 的环境执行一次 `docker compose up --build` 做最终验收（镜像构建会再跑一遍测试）。
-- 沙箱无 Chromium/系统图形库，未做真实浏览器像素级 E2E（如肉眼核对拖框手感、视频解码与 PiP 画面同步）；DOM 接线由 happy-dom 冒烟覆盖，几何与排法由单测/穷举覆盖，示例片已抽帧确认。建议在浏览器里用真实 MP4 走一遍拖框与锁定流程。
+- **本沙箱没有 Docker daemon（也无 docker CLI / 无 root），因此未能在本机实际 `docker compose up --build`**；已用与镜像内相同的 Node 22 工具链完成依赖安装、`npm test`（50 用例）、`npm run build` 与静态服务 HTTP 核对（含 `/review.html`），Dockerfile 内的测试/构建命令与本地一致。请在有 Docker 的环境执行一次 `docker compose up --build` 做最终验收。
+- 沙箱无 Chromium/系统图形库，未做真实浏览器像素级 E2E：**送审/换版链路在 happy-dom 中以假总线 + 假探测器走通**（含端到端 3 例），但真实浏览器里的 BroadcastChannel 跨窗投递、Blob 结构化克隆、视频首帧解码（`loadeddata`）与弹窗行为未实机验证；首帧探测另有 20 秒超时兜底。建议在浏览器里用真实 MP4 走一遍「送审 → 复核 → 改排再送 → 接收换版 → 关闭剪辑窗再复核」流程。
+- 复核窗与剪辑窗必须在**同一浏览器（同一源）**内；BroadcastChannel 不跨浏览器/跨设备。复核窗若被浏览器以「同源但无 opener」方式打开也能收件（review-ready 补发机制）。
+- 送审快照随消息整体克隆两段 MP4，超大素材（数百 MB）会占用相应内存；复核窗同时保留「当前版 + 待接收版」两份。换版成功后旧版 object URL 即回收。
+- 复核窗换版成功后落在**新版片头**并保持原先的播放/暂停状态；首版上屏默认暂停在片头，由复核员自行起播。
 - 时间录入以秒为单位（0.01s 步进），未做帧号/帧率换算；切点区间允许手工编辑出重叠/空隙，预览按时间最近镜头兜底，求解只依赖镜头顺序与各自保留区。
 - 小窗内容目前是位置占位框（可选载入同源时长的手语视频做同步参考）；最终合成（ffmpeg/剪辑软件）不在本页范围内，本页交付的是**位置与排法校样结论**。
 - 求解目标是「满足约束的最少调整解」；角/档之间暂无剪辑偏好权重（例如偏好右上），如需要可在 DP 代价中加入偏好或在锁定之外增加「建议但不锁定」的软偏好。
